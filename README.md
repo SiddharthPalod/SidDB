@@ -231,11 +231,11 @@ java -jar build\libs\siddb.jar version
 - `GET|PUT|DELETE /v1/kv/{namespace}/{key}` & `POST /v1/batch` — Namespaced REST API (requires `Authorization: Bearer <token>` when `--token` is set)
 
 **Single-File Drop-In Wrappers** (zero external dependencies; copy directly into any project):
-- **Python** (`clients/python/siddb/client.py`, plus `siddb-cli` in `cli.py`): `SidDB.connect("siddb://[token@]host:9090/namespace")`
-- **Node.js / TypeScript** (`clients/node/index.js`, `index.d.ts`): `await SidDB.connect("siddb://[token@]host:9090/namespace")`
-- **C / C++** (`clients/c/siddb.h`): `#define SIDDB_IMPLEMENTATION` + `#include "siddb.h"` (`siddb_connect`, `siddb_put`, `siddb_get`, `siddb_del`)
-- **Java** (`clients/java/SidDBClient.java`): `SidDBClient.connect("siddb://[token@]host:9090/namespace")`
-- **Go** (`clients/go/siddb.go`): `siddb.Connect("siddb://[token@]host:9090/namespace")`
+- **Python** (`wrappers/python/siddb/client.py`, plus `siddb-cli` in `cli.py`): `SidDB.connect("siddb://[token@]host:9090/namespace")`
+- **Node.js / TypeScript** (`wrappers/node/index.js`, `index.d.ts`): `await SidDB.connect("siddb://[token@]host:9090/namespace")`
+- **C / C++** (`wrappers/c/siddb.h`): `#define SIDDB_IMPLEMENTATION` + `#include "siddb.h"` (`siddb_connect`, `siddb_put`, `siddb_get`, `siddb_del`)
+- **Java** (`wrappers/java/SidDBClient.java`): `SidDBClient.connect("siddb://[token@]host:9090/namespace")`
+- **Go** (`wrappers/go/siddb.go`): `siddb.Connect("siddb://[token@]host:9090/namespace")`
 
 ### 1. Prerequisites
 * **Java Development Kit (JDK 11 or higher)**
