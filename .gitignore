@@ -1,9 +1,24 @@
-# Compiled class files
+# Compiled class files & Gradle
 out/
+build/
+.gradle/
+.gradle-home/
 *.class
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+
+# Python / Node SDK artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+.eggs/
+.venv/
+node_modules/
 
 # Database and runtime data directories
 data/
+tmp_*/
 *.wal/
 *.wal
 *.sb

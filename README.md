@@ -207,6 +207,36 @@ SidDB includes an interactive visualizer web application to inspect and manipula
 
 ## 🚀 Getting Started & CLI Commands
 
+### 0. Zero-Config Server & Drop-In Wrappers (Connect Like MySQL)
+
+Build the standalone JAR with Gradle and start SidDB with zero configuration:
+
+```powershell
+# Build build/libs/siddb.jar (uses included Gradle wrapper)
+.\gradlew.bat jar
+
+# Start server (TCP wire protocol on :9090, HTTP API + Visualizer on :8080, data in ~/.siddb/data)
+java -jar build\libs\siddb.jar start
+
+# Optional flags (or SIDDB_BIND, SIDDB_PORT, SIDDB_HTTP_PORT, SIDDB_DATA_DIR, SIDDB_TOKEN env vars)
+java -jar build\libs\siddb.jar start --bind 0.0.0.0 --port 9090 --http-port 8080 --token mysecret --data-dir ./my_db
+
+# Healthcheck & version
+java -jar build\libs\siddb.jar healthcheck --addr 127.0.0.1:9090
+java -jar build\libs\siddb.jar version
+```
+
+**HTTP Endpoints (`:8080`)**:
+- `GET /healthz` — Returns `200 {"status":"ok","service":"siddb"}`
+- `GET|PUT|DELETE /v1/kv/{namespace}/{key}` & `POST /v1/batch` — Namespaced REST API (requires `Authorization: Bearer <token>` when `--token` is set)
+
+**Single-File Drop-In Wrappers** (zero external dependencies; copy directly into any project):
+- **Python** (`clients/python/siddb/client.py`, plus `siddb-cli` in `cli.py`): `SidDB.connect("siddb://[token@]host:9090/namespace")`
+- **Node.js / TypeScript** (`clients/node/index.js`, `index.d.ts`): `await SidDB.connect("siddb://[token@]host:9090/namespace")`
+- **C / C++** (`clients/c/siddb.h`): `#define SIDDB_IMPLEMENTATION` + `#include "siddb.h"` (`siddb_connect`, `siddb_put`, `siddb_get`, `siddb_del`)
+- **Java** (`clients/java/SidDBClient.java`): `SidDBClient.connect("siddb://[token@]host:9090/namespace")`
+- **Go** (`clients/go/siddb.go`): `siddb.Connect("siddb://[token@]host:9090/namespace")`
+
 ### 1. Prerequisites
 * **Java Development Kit (JDK 11 or higher)**
 * Windows PowerShell, macOS zsh, or Linux bash

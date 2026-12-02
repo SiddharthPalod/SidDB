@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "siddb"
+version = "0.1.0"
+description = "Zero-dependency Python client and CLI for SidDB"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.scripts]
+siddb-cli = "siddb.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["siddb*"]

@@ -284,6 +284,13 @@ public class SidDBEngine implements AutoCloseable {
 
     @Override
     public synchronized void close() throws IOException {
+        if (activeMemTable.size() > 0) {
+            try {
+                flushMemTable();
+            } catch (IOException e) {
+                System.err.println("[Engine] Warning: failed to flush MemTable during close: " + e.getMessage());
+            }
+        }
         compactor.close();
         wal.close();
         levelManager.close();

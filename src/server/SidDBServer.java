@@ -25,36 +25,81 @@ import java.util.concurrent.TimeUnit;
 public class SidDBServer {
 
     private static int port = 8080;
+    private static int wirePort = 9090;
+    private static String bindHost = "0.0.0.0";
+    private static String authToken = "";
     private static SidDBEngine engine;
     private static RaftCluster cluster;
+    private static HttpServer httpServer;
+    private static SidDBWireServer wireServer;
     private static String currentDbDir = "data";
     private static int currentThreshold = 4;
 
     public static void main(String[] args) throws IOException {
+        int httpPort = 8080;
         if (args.length > 0) {
             try {
-                port = Integer.parseInt(args[0]);
+                httpPort = Integer.parseInt(args[0]);
             } catch (NumberFormatException ignored) {}
         }
+        startServer("0.0.0.0", httpPort, 9090, "data", "", "multi");
+    }
+
+    public static void startServer(String host, int httpPort, String dataDir) throws IOException {
+        startServer(host, httpPort, 9090, dataDir, System.getProperty("siddb.token", ""), "single");
+    }
+
+    public static void startServer(String host, int httpPort, int tcpWirePort, String dataDir, String token, String clusterMode) throws IOException {
+        bindHost = (host == null || host.isEmpty()) ? "0.0.0.0" : host;
+        port = httpPort;
+        wirePort = tcpWirePort;
+        authToken = (token == null) ? "" : token;
+        currentDbDir = (dataDir == null || dataDir.isEmpty()) ? "data" : dataDir;
+
+        File baseDir = new File(currentDbDir);
+        if (!baseDir.exists()) baseDir.mkdirs();
 
         // Initialize default engine
         engine = new SidDBEngine(currentDbDir, currentThreshold);
 
-        // Initialize 3-node Raft cluster
-        List<String> clusterNodes = Arrays.asList("node-1", "node-2", "node-3");
-        cluster = new RaftCluster("data/cluster", clusterNodes, currentThreshold);
-        cluster.start();
+        // Start language-agnostic binary TCP wire server
+        if (wirePort > 0) {
+            wireServer = new SidDBWireServer(bindHost, wirePort, engine, authToken);
+            wireServer.start();
+        }
+
+        // Initialize 3-node Raft cluster only in multi mode
+        if ("multi".equalsIgnoreCase(clusterMode)) {
+            List<String> clusterNodes = Arrays.asList("node-1", "node-2", "node-3");
+            cluster = new RaftCluster(new File(baseDir, "cluster").getAbsolutePath(), clusterNodes, currentThreshold);
+            cluster.start();
+        }
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            System.out.println("\n[*] Shutting down SidDB gracefully...");
+            try {
+                if (wireServer != null) wireServer.close();
+            } catch (Exception ignored) {}
+            try {
+                if (httpServer != null) httpServer.stop(1);
+            } catch (Exception ignored) {}
             try {
                 if (engine != null) engine.close();
+            } catch (Exception e) {
+                System.err.println("[Shutdown] Engine close error: " + e.getMessage());
+            }
+            try {
                 if (cluster != null) cluster.close();
-            } catch (Exception ignored) {}
-        }));
+            } catch (Exception e) {
+                System.err.println("[Shutdown] Cluster close error: " + e.getMessage());
+            }
+            System.out.println("[*] SidDB stopped cleanly.");
+        }, "siddb-shutdown-hook"));
 
         HttpServer server;
         try {
-            server = HttpServer.create(new InetSocketAddress(port), 0);
+            server = HttpServer.create(new InetSocketAddress(bindHost, port), 0);
+            httpServer = server;
         } catch (java.net.BindException e) {
             System.err.println("\n[ERROR] Port " + port + " is already in use by another process.");
             System.err.println("To fix this, you can either:");
@@ -63,7 +108,16 @@ public class SidDBServer {
             return;
         }
 
-        // Static Files & Single-Node Endpoints
+        // Health probe, v1 namespaced REST API, Static Files & Single-Node Endpoints
+        server.createContext("/healthz", exchange -> {
+            if ("OPTIONS".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendResponse(exchange, 204, "", "application/json");
+                return;
+            }
+            sendResponse(exchange, 200, "{\"status\":\"ok\",\"service\":\"siddb\"}", "application/json");
+        });
+        server.createContext("/v1/kv/", new V1KvHandler());
+        server.createContext("/v1/batch", new V1BatchHandler());
         server.createContext("/", new StaticFileHandler());
         server.createContext("/api/state", new StateHandler());
         server.createContext("/api/put", new PutHandler());
@@ -859,6 +913,96 @@ public class SidDBServer {
             } else {
                 sendResponse(exchange, 404, "{\"status\":\"not_found\",\"message\":\"No BenchmarkReport.md found\"}", "application/json");
             }
+        }
+    }
+
+    private static boolean isAuthorizedHttp(HttpExchange exchange) {
+        if (authToken == null || authToken.isEmpty()) return true;
+        String hdr = exchange.getRequestHeaders().getFirst("Authorization");
+        if (hdr == null || !hdr.startsWith("Bearer ")) return false;
+        String provided = hdr.substring("Bearer ".length()).trim();
+        return java.security.MessageDigest.isEqual(
+                authToken.getBytes(StandardCharsets.UTF_8),
+                provided.getBytes(StandardCharsets.UTF_8)
+        );
+    }
+
+    static class V1KvHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange exchange) throws IOException {
+            if ("OPTIONS".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendResponse(exchange, 204, "", "application/json");
+                return;
+            }
+            if (!isAuthorizedHttp(exchange)) {
+                sendResponse(exchange, 401, "{\"ok\":false,\"error\":\"unauthorized\"}", "application/json");
+                return;
+            }
+            String path = exchange.getRequestURI().getPath();
+            String rel = path.length() > "/v1/kv/".length() ? path.substring("/v1/kv/".length()) : "";
+            int slash = rel.indexOf('/');
+            if (slash <= 0 || slash >= rel.length() - 1) {
+                sendResponse(exchange, 400, "{\"ok\":false,\"error\":\"path must be /v1/kv/{namespace}/{key}\"}", "application/json");
+                return;
+            }
+            String ns = rel.substring(0, slash);
+            String key = java.net.URLDecoder.decode(rel.substring(slash + 1), StandardCharsets.UTF_8);
+            String internalKey = SidDBWireServer.namespacedKey(ns, key);
+            String method = exchange.getRequestMethod().toUpperCase();
+
+            if ("GET".equals(method)) {
+                Object val = engine.get(internalKey);
+                Map<String, Object> resp = new LinkedHashMap<>();
+                resp.put("ok", true);
+                resp.put("ns", ns);
+                resp.put("key", key);
+                resp.put("found", val != null);
+                resp.put("value", val);
+                sendResponse(exchange, val != null ? 200 : 404, toJson(resp), "application/json");
+            } else if ("PUT".equals(method) || "POST".equals(method)) {
+                String body = readBody(exchange);
+                String val = extractJsonField(body, "value");
+                if (val == null) val = body;
+                engine.put(internalKey, val);
+                sendResponse(exchange, 200, "{\"ok\":true}", "application/json");
+            } else if ("DELETE".equals(method)) {
+                engine.delete(internalKey);
+                sendResponse(exchange, 200, "{\"ok\":true}", "application/json");
+            } else {
+                sendResponse(exchange, 405, "{\"ok\":false,\"error\":\"method not allowed\"}", "application/json");
+            }
+        }
+    }
+
+    static class V1BatchHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange exchange) throws IOException {
+            if ("OPTIONS".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendResponse(exchange, 204, "", "application/json");
+                return;
+            }
+            if (!isAuthorizedHttp(exchange)) {
+                sendResponse(exchange, 401, "{\"ok\":false,\"error\":\"unauthorized\"}", "application/json");
+                return;
+            }
+            String body = readBody(exchange);
+            String ns = SidDBWireServer.normalizeNs(extractJsonField(body, "ns"));
+            tx.WriteBatch batch = new tx.WriteBatch();
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\{([^{}]+)\\}").matcher(body);
+            while (m.find()) {
+                String obj = "{" + m.group(1) + "}";
+                String op = extractJsonField(obj, "op");
+                String key = extractJsonField(obj, "key");
+                String val = extractJsonField(obj, "value");
+                if (key == null) continue;
+                if ("del".equalsIgnoreCase(op) || "delete".equalsIgnoreCase(op)) {
+                    batch.delete(SidDBWireServer.namespacedKey(ns, key));
+                } else {
+                    batch.put(SidDBWireServer.namespacedKey(ns, key), val != null ? val : "");
+                }
+            }
+            engine.write(batch);
+            sendResponse(exchange, 200, "{\"ok\":true,\"count\":" + batch.size() + "}", "application/json");
         }
     }
 }
